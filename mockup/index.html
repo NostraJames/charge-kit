@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>charge-kit mockup</title>
+<style>
+html,body{margin:0;height:100%;background:#0c0d0c;color:#d8cfae;font:13px "Share Tech Mono","JetBrains Mono",monospace;overflow:hidden}
+canvas{display:block}
+#ui{position:fixed;left:12px;top:12px;width:300px;background:#111a;border:1px solid #444;padding:10px}
+button{font:inherit;background:#1a1a1a;color:#d8cfae;border:1px solid #666;padding:5px 8px;margin:2px 2px 2px 0;cursor:pointer}
+button.on{background:#d8cfae;color:#111}
+.sw{display:inline-block;width:14px;height:14px;border:1px solid #777;vertical-align:middle;margin-right:3px}
+h1{font-size:14px;margin:0 0 6px;letter-spacing:2px}
+small{color:#9a9478}
+input[type=range]{width:100%}
+</style></head><body>
+<div id="ui">
+<h1>CHARGE-KIT // MOCKUP</h1>
+<div id="schemes"></div>
+<div id="desc" style="margin:6px 0"></div>
+<div id="fil"></div>
+<div style="margin-top:6px">LID <input id="lid" type="range" min="0" max="115" value="105"></div>
+<div><button id="spin" class="on">spin</button><button id="v1">front</button><button id="v2">top</button><button id="v3">closed</button></div>
+<small>130 x 86 mm, closed height 38 mm. Drag to orbit, wheel to zoom. Pocket sizes are guesses.</small>
+</div>
+<script src="three.min.js"></script>
+<script>
+// ---------- palettes (only the four AMS filaments: black, tan, turquoise, yellow) ----------
+const C = {black:'#161616', tan:'#c8b184', turq:'#1fb5ad', yellow:'#e8b81c'};
+const SCHEMES = {
+  A:{name:'A  NOSTROMO ISSUE', desc:'Black hardware shell, tan stencil lettering and panels, yellow hazard bands. Closest to the Alien ship-hardware look.',
+     body:C.black, lid:C.black, text:C.tan, plate:C.tan, plateText:C.black, hazA:C.yellow, hazB:C.black, accent:C.yellow, latch:C.yellow, inner:C.black, label:C.tan, fil:['black','tan','yellow']},
+  B:{name:'B  NEON GRID', desc:'Black shell with turquoise circuit lines and lettering, yellow only for the warning band and latch. Cyberpunk.',
+     body:C.black, lid:C.black, text:C.turq, plate:C.turq, plateText:C.black, hazA:C.yellow, hazB:C.black, accent:C.turq, latch:C.yellow, inner:C.black, label:C.turq, fil:['black','turq','yellow']},
+  C:{name:'C  COMPANY ISSUE', desc:'Tan shell like corporate field kit, black lettering and hazard bands, turquoise status lights and latch. Most W-Y, least stealthy.',
+     body:C.tan, lid:C.tan, text:C.black, plate:C.black, plateText:C.tan, hazA:C.black, hazB:C.tan, accent:C.turq, latch:C.turq, inner:C.tan, label:C.black, fil:['tan','black','turq']},
+  D:{name:'D  FOUR-COLOUR MIX', desc:'Black base, tan lid, turquoise lines + yellow hazard. Uses all four AMS slots; more colour changes but the busiest look.',
+     body:C.black, lid:C.tan, text:C.black, plate:C.black, plateText:C.tan, hazA:C.yellow, hazB:C.black, accent:C.turq, latch:C.yellow, inner:C.black, label:C.turq, fil:['black','tan','turq','yellow']}
+};
+const FILNAME={black:C.black,tan:C.tan,turq:C.turq,yellow:C.yellow};
+
+// ---------- geometry constants (mm) ----------
+const W=130, D=86, WALL=4, FLOOR=3, BASE_H=25, LID_H=13, LID_TOP=3;
+let scene,camera,renderer,pivot,base,lidG,mats={},cur='A',spin=true;
+
+function mat(c){return new THREE.MeshStandardMaterial({color:c,roughness:.75,metalness:.05});}
+function box(w,h,d,x,y,z,m,parent){const g=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m);g.position.set(x,y,z);parent.add(g);return g;}
+function rbox(x0,x1,z0,z1,h,y0,m,parent){return box(x1-x0,h,z1-z0,(x0+x1)/2,y0+h/2,(z0+z1)/2,m,parent);}
+
+// ---------- canvas decals ----------
+function hex(ctx,cx,cy,r){ctx.beginPath();for(let i=0;i<6;i++){const a=Math.PI/3*i+Math.PI/6;ctx.lineTo(cx+r*Math.cos(a),cy+r*Math.sin(a));}ctx.closePath();}
+function logo(ctx,cx,cy,r,col,bg){ // original corporate mark: hexagon + stylised W chevrons (not the film logo)
+  ctx.fillStyle=col;hex(ctx,cx,cy,r);ctx.fill();
+  ctx.fillStyle=bg;hex(ctx,cx,cy,r*.84);ctx.fill();
+  ctx.strokeStyle=col;ctx.lineWidth=r*.17;ctx.lineJoin='miter';ctx.beginPath();
+  ctx.moveTo(cx-r*.55,cy-r*.35);ctx.lineTo(cx-r*.27,cy+r*.4);ctx.lineTo(cx,cy-r*.1);ctx.lineTo(cx+r*.27,cy+r*.4);ctx.lineTo(cx+r*.55,cy-r*.35);ctx.stroke();
+  ctx.fillRect(cx-r*.55,cy+r*.55,r*1.1,r*.1);
+}
+function hazard(ctx,x,y,w,h,a,b){ctx.save();ctx.beginPath();ctx.rect(x,y,w,h);ctx.clip();ctx.fillStyle=b;ctx.fillRect(x,y,w,h);ctx.fillStyle=a;
+  const s=h*.9;for(let i=-h;i<w+h;i+=s*1.6){ctx.beginPath();ctx.moveTo(x+i,y+h);ctx.lineTo(x+i+s*.8,y+h);ctx.lineTo(x+i+s*.8+h,y);ctx.lineTo(x+i+h,y);ctx.fill();}ctx.restore();}
+function tex(w,h,draw,s=10){const c=document.createElement('canvas');c.width=w*s;c.height=h*s;const x=c.getContext('2d');x.scale(s,s);x.textBaseline='middle';draw(x);const t=new THREE.CanvasTexture(c);t.colorSpace=THREE.SRGBColorSpace;t.anisotropy=8;return t;}
+const FONT='"Share Tech Mono","JetBrains Mono","DejaVu Sans Mono",monospace';
+function txt(x,s,px,xx,yy,col,al='left',bold=true){x.fillStyle=col;x.font=(bold?'bold ':'')+px+'px '+FONT;x.textAlign=al;x.fillText(s,xx,yy);}
+
+function lidTopTexture(S){return tex(W,D,x=>{
+  x.fillStyle=S.lid;x.fillRect(0,0,W,D);
+  // frame line
+  x.strokeStyle=S.text;x.lineWidth=.9;x.strokeRect(5,5,W-10,D-10);
+  // hazard band, front edge (bottom of canvas)
+  hazard(x,5,D-17,W-10,8,S.hazA,S.hazB);
+  logo(x,24,26,14,S.text,S.lid);
+  txt(x,'NOSTROMO',13,44,20,S.text);
+  txt(x,'POWER SYSTEMS',9.5,44,30,S.text,'left',false);
+  txt(x,'UNIT PWR-03 // FIELD KIT',4.6,44,38,S.text,'left',false);
+  const items=[['01','WHOOP 4.0','SLIDE-ON PUCK'],['02','FENIX','PROPRIETARY CLIP'],['03','RALLY 210','PEDAL ADAPTER']];
+  items.forEach((it,i)=>{const px=10+i*39.5,py=45;
+    x.fillStyle=S.plate;x.fillRect(px,py,37,16);
+    txt(x,it[0],5,px+2,py+3.8,S.plateText);
+    txt(x,it[1],6,px+2,py+9,S.plateText);
+    txt(x,it[2],3.4,px+2,py+13.4,S.plateText,'left',false);
+  });
+  x.strokeStyle=S.text;x.lineWidth=.7;x.beginPath();
+  x.moveTo(106,12);x.lineTo(116,12);x.lineTo(120,16);x.lineTo(120,36);x.moveTo(106,18);x.lineTo(112,18);x.lineTo(115,21);x.lineTo(115,36);
+  x.moveTo(106,24);x.lineTo(108,24);x.lineTo(110,26);x.lineTo(110,36);x.stroke();
+  [120,115,110].forEach(px=>{x.fillStyle=S.accent;x.beginPath();x.arc(px,38,1.6,0,7);x.fill();});
+  txt(x,'WARNING: LI-ION  /  KEEP DRY  /  SN 0173-MMXII',3.8,10,65.5,S.text,'left',false);
+});}
+function lidInnerTexture(S){return tex(122,78,x=>{
+  x.fillStyle=S.inner;x.fillRect(0,0,122,78);
+  x.strokeStyle=S.label;x.lineWidth=.5;x.strokeRect(2,2,118,74);
+  // labels sit over the pocket they belong to when the lid is closed (canvas top = front of case)
+  const tag=(s,cx,cy,sub)=>{txt(x,s,5.5,cx,cy,S.label,'center');txt(x,sub,3.2,cx,cy+4.5,S.label,'center',false);};
+  tag('01 WHOOP',23,55.5,'SLIDE PUCK 45x44');
+  tag('02 FENIX',17.5,17,'CLIP 35x27');
+  tag('03 RALLY',63.5,65.5,'ADAPTER 25x25');
+  tag('CABLE STOW',99,27,'2 M MAX, FIGURE-8');
+  hazard(x,70,72,48,4,S.hazA,S.hazB);
+});}
+function baseFloorTexture(S){ // labels on dividers / floor beside pockets (interior coords: x -61..61, z -39..39)
+  return tex(122,78,x=>{
+    x.fillStyle=S.body;x.fillRect(0,0,122,78);
+    x.strokeStyle=S.accent;x.lineWidth=.6;
+    [[-61,-15,-39,6],[-61,-26,8.5,35.5],[-10,15,-39,-14]].forEach(p=>x.strokeRect(p[0]+61+1,p[2]+39+1,p[1]-p[0]-2,p[3]-p[2]-2));
+    x.beginPath();x.arc(38+61,12+39,16,0,7);x.stroke();
+  });
+}
+
+function build(){
+  // clear
+  while(pivot.children.length)pivot.remove(pivot.children[0]);
+  const S=SCHEMES[cur];
+  const mb=mat(S.body), ml=mat(S.lid), mi=mat(S.inner), ma=mat(S.accent), mlatch=mat(S.latch);
+  base=new THREE.Group();lidG=new THREE.Group();pivot.add(base);pivot.add(lidG);
+  // base: floor + walls
+  box(W,FLOOR,D,0,FLOOR/2,0,mb,base);
+  box(W,BASE_H-FLOOR,WALL,0,(BASE_H+FLOOR)/2,-D/2+WALL/2,mb,base);
+  box(W,BASE_H-FLOOR,WALL,0,(BASE_H+FLOOR)/2,D/2-WALL/2,mb,base);
+  box(WALL,BASE_H-FLOOR,D-2*WALL,-W/2+WALL/2,(BASE_H+FLOOR)/2,0,mb,base);
+  box(WALL,BASE_H-FLOOR,D-2*WALL,W/2-WALL/2,(BASE_H+FLOOR)/2,0,mb,base);
+  // floor label decal
+  const fl=new THREE.Mesh(new THREE.PlaneGeometry(122,78),new THREE.MeshStandardMaterial({map:baseFloorTexture(S),roughness:.8}));
+  fl.rotation.x=-Math.PI/2;fl.position.y=FLOOR+.02;base.add(fl);
+  // dividers (interior coords) height 14 above floor
+  const dh=14,t=2.5,y0=FLOOR;
+  rbox(-15,-12.5,-39,39,dh,y0,mb,base);         // spine between left col and right area
+  rbox(-61,-15,6,8.5,dh,y0,mb,base);             // whoop / fenix
+  rbox(-12.5,15,-14,-11.5,dh,y0,mb,base);       // under rally
+  rbox(-12.5,-10,-39,-14,dh,y0,mb,base);        // left of rally
+  rbox(15,17.5,-39,-14,dh,y0,mb,base);          // right of rally
+  // spool post in cable bay
+  const sp=new THREE.Mesh(new THREE.CylinderGeometry(12,12,14,32),mb);sp.position.set(38,y0+7,12);base.add(sp);
+  const spc=new THREE.Mesh(new THREE.CylinderGeometry(7,7,.6,32),ma);spc.position.set(38,y0+14.2,12);base.add(spc);
+  // hinge knuckles + pin
+  for(let i=0;i<5;i++){const k=new THREE.Mesh(new THREE.CylinderGeometry(4.5,4.5,W/5-1,24),i%2?ml:mb);k.rotation.z=Math.PI/2;k.position.set(-W/2+W/10+i*W/5,BASE_H,-D/2-1);(pivot).add(k);}
+  // base front latch socket (accent)
+  box(34,3,1,0,BASE_H-3,D/2+.2,ma,base);
+
+  // lid group: origin at hinge axis (y=BASE_H, z=-D/2). local +z toward the front.
+  lidG.position.set(0,BASE_H,-D/2);
+  const lz=D/2;
+  box(W,LID_TOP,D,0,LID_H-LID_TOP/2,lz,ml,lidG);
+  box(W,LID_H-LID_TOP,WALL,0,(LID_H-LID_TOP)/2,WALL/2,ml,lidG);
+  box(W,LID_H-LID_TOP,WALL,0,(LID_H-LID_TOP)/2,D-WALL/2,ml,lidG);
+  box(WALL,LID_H-LID_TOP,D-2*WALL,-W/2+WALL/2,(LID_H-LID_TOP)/2,lz,ml,lidG);
+  box(WALL,LID_H-LID_TOP,D-2*WALL,W/2-WALL/2,(LID_H-LID_TOP)/2,lz,ml,lidG);
+  // outer decal
+  const tp=new THREE.Mesh(new THREE.PlaneGeometry(W,D),new THREE.MeshStandardMaterial({map:lidTopTexture(S),roughness:.8}));
+  tp.rotation.x=-Math.PI/2;tp.position.set(0,LID_H+.02,lz);lidG.add(tp);
+  // inner decal
+  const ip=new THREE.Mesh(new THREE.PlaneGeometry(W-2*WALL,D-2*WALL),new THREE.MeshStandardMaterial({map:lidInnerTexture(S),roughness:.8}));
+  ip.rotation.x=Math.PI/2;ip.position.set(0,LID_H-LID_TOP-.02,lz);lidG.add(ip);
+  // latch tab on lid front
+  box(34,LID_H+6,2,0,(LID_H-6)/2+3-3,D+1.2,mlatch,lidG);
+  box(34,2,2.4,0,-3,D-.4,mlatch,lidG);
+  // pocket content ghosts
+  ghost(base,-38,FLOOR+10,-16.5,43,20,42,0x6aa9ff,'whoop');
+  ghost(base,-43.5,FLOOR+6,22,32,12,24,0x6aa9ff,'fenix');
+  ghost(base,2.5,FLOOR+9,-26.5,22,18,22,0x6aa9ff,'rally');
+  document.getElementById('desc').innerHTML=S.desc;
+  document.getElementById('fil').innerHTML='AMS: '+S.fil.map(f=>`<span class="sw" style="background:${FILNAME[f]}"></span>${f}`).join(' ');
+  document.querySelectorAll('#schemes button').forEach(b=>b.classList.toggle('on',b.dataset.k===cur));
+  applyLid();
+}
+let ghosts=[];
+function ghost(parent,x,y,z,w,h,d,col){ // translucent stand-in for the charger, toggle by hiding
+  const m=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),new THREE.MeshStandardMaterial({color:0x888888,transparent:true,opacity:.0,roughness:.5}));
+  m.position.set(x,y,z);parent.add(m);ghosts.push(m);
+}
+function applyLid(){const a=+document.getElementById('lid').value*Math.PI/180;lidG.rotation.x=-a;}
+
+// ---------- init ----------
+scene=new THREE.Scene();scene.background=new THREE.Color(0x0c0d0c);
+camera=new THREE.PerspectiveCamera(35,innerWidth/innerHeight,1,2000);
+renderer=new THREE.WebGLRenderer({antialias:true,preserveDrawingBuffer:true});renderer.setSize(innerWidth,innerHeight);renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+document.body.appendChild(renderer.domElement);
+scene.add(new THREE.HemisphereLight(0xffffff,0x303030,1.1));
+const dl=new THREE.DirectionalLight(0xffffff,1.6);dl.position.set(-120,220,160);scene.add(dl);
+const dl2=new THREE.DirectionalLight(0x9fd8ff,.5);dl2.position.set(150,80,-100);scene.add(dl2);
+const gnd=new THREE.Mesh(new THREE.PlaneGeometry(1200,1200),new THREE.MeshStandardMaterial({color:0x1a1b1a,roughness:1}));gnd.rotation.x=-Math.PI/2;gnd.position.y=-.1;scene.add(gnd);
+pivot=new THREE.Group();scene.add(pivot);
+let yaw=-.5,pitch=.55,dist=380,tgt=new THREE.Vector3(0,22,-8);
+function cam(){camera.position.set(tgt.x+dist*Math.sin(yaw)*Math.cos(pitch),tgt.y+dist*Math.sin(pitch),tgt.z+dist*Math.cos(yaw)*Math.cos(pitch));camera.lookAt(tgt);}
+let drag=false,lx=0,ly=0;
+addEventListener('pointerdown',e=>{if(e.target.closest('#ui'))return;drag=true;lx=e.clientX;ly=e.clientY;spin=false;document.getElementById('spin').classList.remove('on');});
+addEventListener('pointerup',()=>drag=false);
+addEventListener('pointermove',e=>{if(!drag)return;yaw-=(e.clientX-lx)*.008;pitch=Math.max(.05,Math.min(1.5,pitch+(e.clientY-ly)*.006));lx=e.clientX;ly=e.clientY;});
+addEventListener('wheel',e=>{dist=Math.max(120,Math.min(700,dist*(1+e.deltaY*.001)));});
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
+const sc=document.getElementById('schemes');
+Object.keys(SCHEMES).forEach(k=>{const b=document.createElement('button');b.textContent=SCHEMES[k].name;b.dataset.k=k;b.style.display='block';b.style.width='100%';b.style.textAlign='left';b.onclick=()=>{cur=k;build();};sc.appendChild(b);});
+document.getElementById('lid').oninput=applyLid;
+document.getElementById('spin').onclick=e=>{spin=!spin;e.target.classList.toggle('on',spin);};
+function view(y,p,d,lid){yaw=y;pitch=p;dist=d;spin=false;document.getElementById('spin').classList.remove('on');if(lid!=null){document.getElementById('lid').value=lid;applyLid();}}
+document.getElementById('v1').onclick=()=>view(0,.5,360,105);
+document.getElementById('v2').onclick=()=>view(0,1.45,330,105);
+document.getElementById('v3').onclick=()=>view(-.5,.5,300,0);
+const q=new URLSearchParams(location.search);
+if(q.get('s'))cur=q.get('s');
+build();
+if(q.get('lid')){document.getElementById('lid').value=q.get('lid');applyLid();}
+if(q.get('yaw'))yaw=+q.get('yaw');if(q.get('pitch'))pitch=+q.get('pitch');if(q.get('spin')==='0'){spin=false;document.getElementById('spin').classList.remove('on');}
+if(q.get('ui')==='0')document.getElementById('ui').style.display='none';
+(function loop(){requestAnimationFrame(loop);if(spin)yaw+=.004;cam();renderer.render(scene,camera);})();
+</script></body></html>
